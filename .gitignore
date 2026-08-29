@@ -1,0 +1,35 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local database
+*.db
+*.db-shm
+*.db-wal
+
+# Logs
+*.log
+
+# QQ user identifier
+qq_user_openid.txt
+
+# Temporary / debug scripts
+debug_detail_output.py
+
+# IDE
+.idea/
+.vscode/
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Environment / secrets
+.env
+.env.*
+
+# Runtime lock files
+*.lock
+
+# Local archive / legacy files
+local_archive/

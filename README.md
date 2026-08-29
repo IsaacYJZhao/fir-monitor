@@ -61,16 +61,21 @@ init_db.py
 
 ## Local Configuration
 
-The following local runtime files should not be committed to GitHub:
+### Fir Account
+
+Set your Alliance / Fir username as a Windows environment variable:
 
 ```text
-fir_monitor.db
-qq_user_openid.txt
-*.log
-*.lock
-.env
-local_archive/
+FIR_USERNAME
 ```
+
+The SSH private key is expected at:
+
+```text
+~/.ssh/fir_monitor_ed25519
+```
+
+### QQ Bot
 
 QQ Bot credentials are read from Windows environment variables:
 
@@ -83,6 +88,19 @@ The QQ user OpenID is stored locally in:
 
 ```text
 qq_user_openid.txt
+```
+
+### Local Runtime Files
+
+The following local runtime files should not be committed to GitHub:
+
+```text
+fir_monitor.db
+qq_user_openid.txt
+*.log
+*.lock
+.env
+local_archive/
 ```
 
 ## Run Manually

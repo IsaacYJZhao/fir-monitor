@@ -198,6 +198,57 @@ def duo_handler(
     return responses
 
 
+def verify_fir_host_key(transport):
+    """
+    Verify the remote SSH host key against the user's OpenSSH known_hosts.
+
+    Authentication must not continue if the host key is unknown
+    or does not match the trusted key stored for fir.alliancecan.ca.
+    """
+    known_hosts_path = (
+        Path.home()
+        / ".ssh"
+        / "known_hosts"
+    )
+
+    if not known_hosts_path.exists():
+        raise RuntimeError(
+            f"SSH known_hosts file not found: {known_hosts_path}"
+        )
+
+    host_keys = paramiko.HostKeys()
+    host_keys.load(str(known_hosts_path))
+
+    trusted_keys = host_keys.lookup(HOST)
+
+    if trusted_keys is None:
+        raise RuntimeError(
+            f"No trusted host key found for {HOST} "
+            f"in {known_hosts_path}"
+        )
+
+    remote_key = transport.get_remote_server_key()
+    key_type = remote_key.get_name()
+
+    if key_type not in trusted_keys:
+        raise RuntimeError(
+            f"No trusted {key_type} host key "
+            f"is stored for {HOST}"
+        )
+
+    trusted_key = trusted_keys[key_type]
+
+    if remote_key != trusted_key:
+        raise RuntimeError(
+            f"SSH host key mismatch for {HOST}. "
+            "Connection refused before authentication."
+        )
+
+    print(
+        f"SSH host key verified: {HOST} "
+        f"({key_type})"
+    )
+
 # =========================================
 # Create ONE persistent SSH connection
 # =========================================
@@ -220,6 +271,13 @@ def connect_fir():
     transport.start_client(
         timeout=30
     )
+
+    try:
+        verify_fir_host_key(transport)
+    except Exception:
+        transport.close()
+        sock.close()
+        raise
 
     transport.auth_timeout = 120
 

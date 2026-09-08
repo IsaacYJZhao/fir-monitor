@@ -7,8 +7,9 @@ __pycache__/
 *.db-shm
 *.db-wal
 
-# Logs
+# Logs (including rotated ones like botpy.log.2026-08-28)
 *.log
+*.log.*
 
 # QQ user identifier
 qq_user_openid.txt
@@ -30,6 +31,13 @@ Desktop.ini
 
 # Runtime lock files
 *.lock
+
+# Commander restart trigger (consumed at runtime)
+restart.trigger
+
+# Personal local integration, not part of this project
+pet_notify.py
+pet_event.py
 
 # Local archive / legacy files
 local_archive/

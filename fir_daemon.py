@@ -72,6 +72,16 @@ COMPLETED_JOBS_NOTIFY = (
     / "qq_notify.py"
 )
 
+# 通用 QQ 发送器（内容由调用方给，不查库不判条件）
+QQ_SEND = (
+    BASE_DIR
+    / "qq_send.py"
+)
+
+# 停机通知里告诉用户回复什么词可以重启。
+# fir_commander.py 里认的关键词列表包含这个词（改动时记得两边对齐）。
+RESTART_KEYWORD_HINT = "重启"
+
 
 # Runtime files
 DAEMON_LOCK_FILE = (
@@ -168,11 +178,60 @@ def acquire_daemon_lock():
 # Duo authentication
 # =========================================
 
+# 自动选择哪一个 Duo 因子。
+#
+# 登录时服务器会列出已注册的若干个因子，这里回答的是它们的菜单序号。
+#
+# 注意：别按设备名去猜。Duo 显示的是注册当时设定的名字，后注册的新设备很可能
+# 反而只显示成笼统的 "Android"，而带自定义名字的那个是早年的旧设备。
+# 想确认的话，手动 ssh 登录一次看菜单，或者在 Duo Mobile 里核对。
+#
+# 另外：以前"收不到推送"跟选哪个设备无关 —— 断线常发生在半夜、人在睡觉批不了
+# 才是真正原因，那个问题由"一次尝试只推一条、没人批就停机等 QQ 指令"来解决。
+#
+# 需要临时改的话设环境变量 FIR_DUO_OPTION 即可，不用动代码。
+DUO_OPTION = (
+    os.environ.get("FIR_DUO_OPTION", "2").strip()
+    or "2"
+)
+
+# 本次连接尝试是否已经推送过一次 Duo。
+# connect_fir() 每次开始前会把它清零 —— 也就是"一次连接尝试最多推送一次"。
+_duo_challenge_sent = False
+
+# 防止服务器异常地反复追问导致这里空转
+_duo_prompt_count = 0
+
+
+def reset_duo_state():
+    """每次发起新的连接尝试前调用，允许这一次尝试推送一条 Duo。"""
+
+    global _duo_challenge_sent
+    global _duo_prompt_count
+
+    _duo_challenge_sent = False
+    _duo_prompt_count = 0
+
+
 def duo_handler(
         title,
         instructions,
         prompts,
 ):
+    """回答 Duo 的交互式询问，但**一次连接尝试只推送一条**。
+
+    背景：Duo 那边超时没人批准之后，服务器会把同一个问题再问一遍。
+    之前的写法是"见到问题就回答"，于是一次连接会连推两条；再叠加上守护进程
+    自己的反复重连（断线常发生在半夜，人在睡觉根本批不了），失败次数迅速累积，
+    最后账号被 Duo 直接锁掉。
+
+    所以这里只回答第一次询问：后续的追问一律回空字符串，让这次认证干脆利落地
+    失败掉，绝不再触发第二条推送。
+    """
+
+    global _duo_challenge_sent
+    global _duo_prompt_count
+
     responses = []
 
     for prompt, echo in prompts:
@@ -181,19 +240,43 @@ def duo_handler(
 
         if (
                 "passcode or option"
-                in prompt.lower()
+                not in prompt.lower()
         ):
+            responses.append("")
+            continue
 
-            print(
-                "Automatically selecting "
-                "Duo option 2."
+        _duo_prompt_count += 1
+
+        if _duo_prompt_count > 5:
+            # 正常流程最多问两次；到这一步说明服务器行为异常，
+            # 直接抛异常中断，免得在这里空转。
+            raise RuntimeError(
+                "Duo prompted too many times; "
+                "aborting to avoid a loop."
             )
 
-            responses.append("2")
+        if _duo_challenge_sent:
 
-        else:
+            print(
+                "Duo challenge was already sent once "
+                "for this attempt. Refusing to answer "
+                "again (a second answer would push "
+                "another request and is exactly what "
+                "got the account locked)."
+            )
 
             responses.append("")
+
+            continue
+
+        print(
+            "Automatically selecting "
+            f"Duo option {DUO_OPTION}."
+        )
+
+        responses.append(DUO_OPTION)
+
+        _duo_challenge_sent = True
 
     return responses
 
@@ -300,6 +383,9 @@ def connect_fir():
         print(
             "Starting Duo authentication..."
         )
+
+        # 允许这一次尝试推送一条 Duo（且只有一条）
+        reset_duo_state()
 
         transport.auth_interactive(
             USERNAME,
@@ -615,6 +701,62 @@ def notify_connection_lost():
     return result.returncode == 0
 
 
+def notify_daemon_halted(reason):
+    """
+    Tell the user over QQ that the daemon has
+    stopped and will NOT try to
+    log in again on its own.
+
+    This is the counterpart of the "one Duo challenge
+    per attempt" rule: once a challenge goes
+    unanswered, the daemon deliberately gives up
+    instead of hammering Duo (which is what locked
+    the account). The user restarts it explicitly by
+    sending the restart command over QQ, which
+    fir_commander.py listens for.
+    """
+
+    text = (
+        "Fir Monitor：已停机，等待你的重启指令\n\n"
+        f"原因：{reason}\n\n"
+        "已经推送过一次 Duo 验证，但没有收到批准，"
+        "所以守护进程主动停下来了。\n"
+        "为避免重复验证把账号锁掉，它不会自己重试。\n\n"
+        f"想重新连接时，直接回复「{RESTART_KEYWORD_HINT}」即可。"
+    )
+
+    print()
+    print(
+        "Notifying user that the daemon halted..."
+    )
+
+    result = subprocess.run(
+        [
+            PYTHON_EXE,
+            str(QQ_SEND),
+            text,
+        ],
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+    if result.stdout:
+        print(
+            result.stdout.decode(
+                "utf-8",
+                errors="replace",
+            ).rstrip()
+        )
+
+    print(
+        "QQ halt notifier "
+        f"exit code: {result.returncode}"
+    )
+
+    return result.returncode == 0
+
+
 def run_completed_jobs_notifier():
     """
     Run the normal completed-job QQ notifier.
@@ -655,6 +797,7 @@ def run_completed_jobs_notifier():
     )
 
     return result.returncode == 0
+
 
 def run_full_monitor_workflow(transport):
     """
@@ -780,10 +923,53 @@ def run_daemon(
 
         # =====================================
         # IMPORTANT:
-        # SSH + Duo happens ONCE here
+        # SSH + Duo happens ONCE here -- and it
+        # really is only once.
+        #
+        # If the Duo push goes unanswered (typically
+        # because the disconnect happened in the
+        # middle of the night), we do NOT retry.
+        # Repeated unanswered challenges are what got
+        # the account locked out of Duo. Instead we
+        # tell the user over QQ and stop; they send
+        # the restart command when they are actually
+        # awake and holding their phone.
         # =====================================
 
-        sock, transport = connect_fir()
+        try:
+            sock, transport = connect_fir()
+
+        except Exception as e:
+
+            print()
+            print(
+                "Initial SSH/Duo connection failed."
+            )
+
+            print(
+                f"{type(e).__name__}: {e}"
+            )
+
+            print(
+                "Only ONE Duo challenge is sent per "
+                "run, and it was not approved."
+            )
+
+            print(
+                "The daemon will NOT retry on its own."
+            )
+
+            notify_daemon_halted(
+                "启动时的 Duo 验证没有获得批准"
+            )
+
+            print()
+            print(
+                "Daemon halted. Waiting for a restart "
+                "command over QQ."
+            )
+
+            return 3
 
         cycle = 0
 
@@ -909,18 +1095,31 @@ def run_daemon(
                         f"{type(e).__name__}: {e}"
                     )
 
+                    # 这一次重连已经推送过一条 Duo 了，没人批准。
+                    # 绝不在这里循环重试：断线多半发生在半夜，
+                    # 反复推送只会把账号再锁一次。
                     print(
-                        "Daemon remains DISCONNECTED."
+                        "One Duo challenge was sent for "
+                        "this reconnect and was not "
+                        "approved."
                     )
 
                     print(
-                        f"Will retry after "
-                        f"{interval} seconds."
+                        "The daemon will NOT retry on "
+                        "its own."
                     )
 
-                    time.sleep(interval)
+                    notify_daemon_halted(
+                        "SSH 断线后重连时，Duo 验证没有获得批准"
+                    )
 
-                    continue
+                    print()
+                    print(
+                        "Daemon halted. Waiting for a "
+                        "restart command over QQ."
+                    )
+
+                    return 3
             print(
                 f"[{now_text()}] "
                 f"Daemon cycle #{cycle}"
